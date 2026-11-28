@@ -11,6 +11,7 @@ Takes output from DXF processor and generates GCODE with:
 
 import math
 import logging
+import numpy as np
 import os
 from datetime import datetime
 from pathlib import Path
@@ -34,7 +35,9 @@ class ToolpathGenerator:
                  plunge_rate: float = 3000.0,
                  rapid_rate: float = 10000.0,  # Rapid/jog moves between cuts (mm/min)
                  min_curve_feed_rate: float = 3000.0,  # Minimum feed rate for tight curves (mm/min)
-                 curve_slowdown_radius: float = 50.0):  # Radius below which to start slowing down (mm)
+                 curve_slowdown_radius: float = 50.0,  # Radius below which to start slowing down (mm)
+                 use_arcs: bool = True,  # Emit full circles as one G2/G3 (needs Marlin ARC_SUPPORT)
+                 arc_fit_tolerance: float = 0.02):  # Max deviation (mm) for a shape to count as a circle
         """
         Initialize the toolpath generator.
         
@@ -47,6 +50,10 @@ class ToolpathGenerator:
             rapid_rate: Feed rate for rapid/travel moves (mm/min)
             min_curve_feed_rate: Minimum feed rate for tight curves (mm/min)
             curve_slowdown_radius: Radius below which to start slowing down (mm)
+            use_arcs: Emit closed shapes that are true circles as a single G2/G3
+                full-circle move instead of one G1 per point
+            arc_fit_tolerance: Largest distance (mm) any point may sit from the
+                fitted circle for the shape to be cut as an arc
         """
         self.cutting_height = cutting_height
         self.safe_height = safe_height
@@ -56,6 +63,8 @@ class ToolpathGenerator:
         self.rapid_rate = rapid_rate
         self.min_curve_feed_rate = min_curve_feed_rate
         self.curve_slowdown_radius = curve_slowdown_radius
+        self.use_arcs = use_arcs
+        self.arc_fit_tolerance = arc_fit_tolerance
         self.current_z = safe_height  # Track current Z position
         self.current_a = 0.0  # Track current A position for continuous rotation
         
@@ -287,6 +296,11 @@ class ToolpathGenerator:
         
         gcode_lines = []
         gcode_lines.append(f"; Shape: {shape_name}")
+
+        circle = self._fit_full_circle(points) if self.use_arcs else None
+        if circle is not None:
+            gcode_lines.extend(self._generate_circle_toolpath(points[0], *circle))
+            return gcode_lines
         
         # Travel to the next shape while orienting the blade. At this point
         # Z is already at safe_height from homing, the previous shape, or the
@@ -354,6 +368,84 @@ class ToolpathGenerator:
         
         return gcode_lines
     
+    def _fit_full_circle(
+        self, points: List[Tuple[float, float]]
+    ) -> Optional[Tuple[float, float, float, bool]]:
+        """Detect a closed path that traces one full circle.
+
+        Returns (center_x, center_y, radius, counterclockwise), or None when the
+        path is open, has too few points, strays from the best-fit circle by
+        more than ``arc_fit_tolerance``, or does not go around exactly once in
+        one direction.
+        """
+        if len(points) < 17 or math.dist(points[0], points[-1]) > 1e-3:
+            return None
+        pts = np.asarray(points[:-1], dtype=float)
+        x, y = pts[:, 0], pts[:, 1]
+        # Algebraic least-squares fit: x^2 + y^2 = a*x + b*y + c
+        design = np.column_stack((x, y, np.ones_like(x)))
+        (a, b, c), *_ = np.linalg.lstsq(design, x * x + y * y, rcond=None)
+        cx, cy = a / 2.0, b / 2.0
+        r_sq = c + cx * cx + cy * cy
+        if not np.isfinite(r_sq) or r_sq <= 0:
+            return None
+        radius = math.sqrt(r_sq)
+        if radius < 0.5:
+            return None
+        if np.max(np.abs(np.hypot(x - cx, y - cy) - radius)) > self.arc_fit_tolerance:
+            return None
+        # Must sweep monotonically through exactly one revolution.
+        angles = np.arctan2(y - cy, x - cx)
+        steps = np.diff(np.concatenate((angles, angles[:1])))
+        steps = (steps + math.pi) % (2 * math.pi) - math.pi
+        if not (np.all(steps > 0) or np.all(steps < 0)):
+            return None
+        if abs(abs(steps.sum()) - 2 * math.pi) > 1e-3:
+            return None
+        return float(cx), float(cy), radius, bool(steps.sum() > 0)
+
+    def _generate_circle_toolpath(
+        self,
+        start: Tuple[float, float],
+        cx: float,
+        cy: float,
+        radius: float,
+        counterclockwise: bool,
+    ) -> List[str]:
+        """Cut a full circle as one Marlin G2/G3 move.
+
+        Marlin interpolates A linearly along the arc. On a circle the blade's
+        heading also changes linearly with arc angle, so ending the move at
+        A + 360 (CCW) or A - 360 (CW) keeps the blade tangent the whole way.
+        """
+        radial = math.degrees(math.atan2(start[1] - cy, start[0] - cx))
+        heading = radial + (90.0 if counterclockwise else -90.0)
+        target_a = round((heading + 90.0) % 360.0, 2)  # same convention as _calculate_z_rotation
+        self.current_a = self._calculate_continuous_a(target_a)
+
+        x_str = f"{start[0]:.3f}"
+        y_str = f"{start[1]:.3f}"
+        # I/J are relative to the start as Marlin will see it, i.e. the rounded
+        # coordinates. Reusing the exact X/Y strings makes Marlin treat the end
+        # point as identical to the start and cut a full circle.
+        i_off = cx - float(x_str)
+        j_off = cy - float(y_str)
+        sweep = 360.0 if counterclockwise else -360.0
+        end_a = self.current_a + sweep
+        command = "G3" if counterclockwise else "G2"
+        feed = self._calculate_feed_rate_for_curve(radius)
+
+        lines = [
+            f"G0 X{x_str} Y{y_str} A{self.current_a:.2f} F{self.rapid_rate} ; Travel to start and align blade",
+            f"G0 Z{self.cutting_height} F{self.plunge_rate} ; Plunge to cutting height",
+            f"{command} X{x_str} Y{y_str} I{i_off:.4f} J{j_off:.4f} A{end_a:.2f} F{feed:.0f} "
+            f"; Full circle r={radius:.3f}",
+            f"G0 Z{self.safe_height} F{self.plunge_rate} ; Raise tool to safe height",
+            "",
+        ]
+        self.current_a = end_a
+        return lines
+
     def _calculate_curve_radius(self, p1: Tuple[float, float], p2: Tuple[float, float], p3: Tuple[float, float]) -> float:
         """
         Calculate the radius of curvature at point p2 using the circumradius formula.

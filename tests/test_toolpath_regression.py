@@ -1,5 +1,7 @@
+import math
 import re
 import sys
+import time
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "cnc_ui"))
 
 from toolpath_planning.toolpath_generator import ToolpathGenerator  # noqa: E402
 from toolpath_planning.shape_metadata import store_shape_snapshot  # noqa: E402
+from toolpath_planning.overlap_detector import find_overlapping_pairs  # noqa: E402
 
 
 class ToolpathRegressionTests(unittest.TestCase):
@@ -87,6 +90,78 @@ class ToolpathRegressionTests(unittest.TestCase):
             )
 
         self.assertLess(gcode.index("; Notch on part"), gcode.index("; Shape: part"))
+
+    @staticmethod
+    def circle_points(cx, cy, radius, count, clockwise=False):
+        sign = -1 if clockwise else 1
+        pts = [
+            (cx + radius * math.cos(sign * 2 * math.pi * k / count),
+             cy + radius * math.sin(sign * 2 * math.pi * k / count))
+            for k in range(count)
+        ]
+        return pts + [pts[0]]
+
+    def test_full_circle_is_cut_as_one_arc_with_tangent_blade(self):
+        for clockwise, command, sweep in ((False, "G3", 360.0), (True, "G2", -360.0)):
+            with tempfile.TemporaryDirectory() as output_dir:
+                gcode = self.make_generator(output_dir).generate_toolpath(
+                    {"hole": self.circle_points(50, 40, 10, 720, clockwise)}
+                )
+            moves = [line.split(";", 1)[0].strip() for line in gcode.splitlines()]
+            arcs = [m for m in moves if m.startswith(("G2 ", "G3 "))]
+            self.assertEqual(len(arcs), 1)
+            self.assertFalse([m for m in moves if m.startswith("G1 ")])
+            arc = arcs[0]
+            self.assertTrue(arc.startswith(command + " "))
+            travel = moves[moves.index(arc) - 2]
+            # Arc ends where it starts (full circle) and I/J point at the center.
+            self.assertEqual(re.findall(r"[XY]-?[\d.]+", travel),
+                             re.findall(r"[XY]-?[\d.]+", arc))
+            x = float(re.search(r"X(-?[\d.]+)", arc).group(1))
+            y = float(re.search(r"Y(-?[\d.]+)", arc).group(1))
+            i = float(re.search(r"I(-?[\d.]+)", arc).group(1))
+            j = float(re.search(r"J(-?[\d.]+)", arc).group(1))
+            self.assertAlmostEqual(x + i, 50, places=3)
+            self.assertAlmostEqual(y + j, 40, places=3)
+            # Blade starts tangent to the circle and turns once with it.
+            start_a = float(re.search(r"A(-?[\d.]+)", travel).group(1))
+            end_a = float(re.search(r"A(-?[\d.]+)", arc).group(1))
+            self.assertAlmostEqual(end_a - start_a, sweep, places=2)
+            heading = math.degrees(math.atan2(y - 40, x - 50)) + (-90 if clockwise else 90)
+            expected = (heading + 90) % 360
+            self.assertAlmostEqual(((start_a - expected + 180) % 360) - 180, 0, delta=0.02)
+
+    def test_non_circles_still_cut_point_by_point(self):
+        ellipse = [(20 * math.cos(2 * math.pi * k / 200), 10 * math.sin(2 * math.pi * k / 200))
+                   for k in range(200)]
+        half_circle = [(10 * math.cos(math.pi * k / 100), 10 * math.sin(math.pi * k / 100))
+                       for k in range(101)]
+        for points in (ellipse + [ellipse[0]], half_circle):
+            with tempfile.TemporaryDirectory() as output_dir:
+                gcode = self.make_generator(output_dir).generate_toolpath({"part": points})
+            self.assertNotRegex(gcode, r"(?m)^G[23] ")
+            self.assertRegex(gcode, r"(?m)^G1 ")
+
+    def test_arcs_can_be_disabled(self):
+        with tempfile.TemporaryDirectory() as output_dir:
+            generator = ToolpathGenerator(use_arcs=False)
+            generator.output_dir = output_dir
+            gcode = generator.generate_toolpath({"hole": self.circle_points(0, 0, 10, 360)})
+        self.assertNotRegex(gcode, r"(?m)^G[23] ")
+
+    def test_overlap_detects_nested_closed_shapes(self):
+        outer = [(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)]
+        inner = [(2, 2), (4, 2), (4, 4), (2, 4), (2, 2)]
+        beside = [(10, 0), (20, 0), (20, 10), (10, 10), (10, 0)]
+        pairs = find_overlapping_pairs({"outer": outer, "inner": inner, "beside": beside})
+        self.assertEqual(pairs, [("outer", "inner")])
+
+    def test_overlap_check_is_fast_for_concentric_circles(self):
+        shapes = {f"ring{n}": self.circle_points(0, 0, 5 + 4 * n, 900) for n in range(8)}
+        started = time.perf_counter()
+        pairs = find_overlapping_pairs(shapes)
+        self.assertEqual(len(pairs), 28)
+        self.assertLess(time.perf_counter() - started, 2.0)
 
 
 if __name__ == "__main__":

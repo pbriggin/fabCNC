@@ -2228,8 +2228,12 @@ async def _toggle_toolpath_impl(button):
 
         # Warn (dismissible) if any shapes overlap so the user doesn't cut into
         # already-cut material or stack the blade on top of another piece.
+        # Run off the event loop: on dense or nested shapes the check can take
+        # seconds on the Pi, and blocking here starves Socket.IO keepalives.
         try:
-            overlapping_pairs = find_overlapping_pairs(current_toolpath_shapes)
+            overlapping_pairs = await asyncio.get_running_loop().run_in_executor(
+                None, find_overlapping_pairs, dict(current_toolpath_shapes)
+            )
         except Exception as e:
             print(f"Overlap detection failed: {e}")
             overlapping_pairs = []
@@ -2529,14 +2533,16 @@ async def start_job():
     print(f"\n--- Starting Job ---")
     g0_count = sum(1 for line in job_gcode if line.startswith('G0'))
     g1_count = sum(1 for line in job_gcode if line.startswith('G1'))
+    arc_count = sum(1 for line in job_gcode if line.startswith(('G2 ', 'G3 ')))
     print(f"  Total lines: {len(job_gcode)}")
     print(f"  Rapid moves (G0): {g0_count}")
     print(f"  Cut moves (G1): {g1_count}")
+    print(f"  Arc moves (G2/G3): {arc_count}")
     print(f"{'='*60}\n")
     
     ui.notify('Starting the job…', type='info')
     log_event('job', 'job_start_clicked', gcode_lines=len(job_gcode),
-              g0_count=g0_count, g1_count=g1_count,
+              g0_count=g0_count, g1_count=g1_count, arc_count=arc_count,
               filename=machine_state.loaded_filename,
               gcode_sha256=generated_job.get('sha256'))
     
