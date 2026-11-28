@@ -535,8 +535,8 @@ class ControllerSafetyTests(unittest.TestCase):
         machine_state.set_job_loaded(True, "test.dxf")
         responses = iter([
             "ok",                 # M110
-            "ok",                 # M21
-            "ok",                 # M28
+            "echo:SD card ok\nok",                  # M21
+            "Writing to file: FABJOB.GCO\nok",       # M28
             "ok",                 # numbered G-code line
             "ok",                 # M29
             "FABJOB.GCO\nok",    # M20
@@ -554,6 +554,47 @@ class ControllerSafetyTests(unittest.TestCase):
             self.assertTrue(controller_module._SD_JOB_STATE_FILE.exists())
         finally:
             controller_module._SD_JOB_STATE_FILE.unlink(missing_ok=True)
+
+    def test_sd_upload_refuses_when_no_card_is_mounted(self):
+        # Field log 2026-11-28: M21 said "No SD card" but still sent `ok`, the
+        # host carried on, and Marlin executed the "upload" as live motion.
+        controller = connected_controller()
+        sent = []
+        controller._send_command = lambda command: sent.append(command) or True
+        controller._write_serial_payload = lambda payload: sent.append(payload) or True
+        responses = iter([
+            "ok",                       # M110
+            "echo:No SD card\nok",     # M21
+            "ok",                       # anything after (must not happen)
+        ])
+        controller._read_response = lambda **kwargs: next(responses)
+
+        uploaded, _, error = controller._upload_gcode_to_sd(["G90", "G28"])
+
+        self.assertFalse(uploaded)
+        self.assertIn("SD card initialization failed", error)
+        self.assertFalse(any("M28" in item for item in sent))
+        self.assertFalse(any("G28" in item for item in sent))
+
+    def test_sd_upload_refuses_when_m28_does_not_confirm_write_mode(self):
+        controller = connected_controller()
+        sent = []
+        controller._send_command = lambda command: sent.append(command) or True
+        controller._write_serial_payload = lambda payload: sent.append(payload) or True
+        responses = iter([
+            "ok",                       # M110
+            "echo:SD card ok\nok",     # M21
+            "ok",                       # M28 with no "Writing to file:"
+            "ok",                       # cleanup M29
+        ])
+        controller._read_response = lambda **kwargs: next(responses)
+
+        uploaded, _, error = controller._upload_gcode_to_sd(["G90", "G28"])
+
+        self.assertFalse(uploaded)
+        self.assertIn("Could not open SD file for writing", error)
+        self.assertFalse(any("G28" in item for item in sent))
+        self.assertIn("M29", sent)
 
     def test_reconnect_timeout_keeps_possible_sd_job_marker(self):
         controller = connected_controller()

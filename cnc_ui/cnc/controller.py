@@ -85,6 +85,38 @@ def _sd_response_ok(response: str) -> bool:
     )
 
 
+_SD_MOUNT_FAILURES = ("no sd card", "volume.init failed", "openroot failed", "sd init fail")
+
+
+def _sd_mount_ok(response: str) -> bool:
+    """Return whether M21 actually mounted the card.
+
+    Marlin answers M21 with `ok` even when no card is present, so the plain
+    acknowledgement check is not enough: require Marlin's "SD card ok" report
+    and no mount failure message.
+    """
+    if not _sd_response_ok(response):
+        return False
+    lowered = response.lower()
+    if any(failure in lowered for failure in _SD_MOUNT_FAILURES):
+        return False
+    return "sd card ok" in lowered
+
+
+def _sd_write_open_ok(response: str, filename: str) -> bool:
+    """Return whether M28 confirmed the file is open for writing.
+
+    Without the "Writing to file:" confirmation Marlin is NOT in write mode and
+    would execute every following line as live motion.
+    """
+    if not _sd_response_ok(response):
+        return False
+    lowered = response.lower()
+    if "open failed" in lowered or any(failure in lowered for failure in _SD_MOUNT_FAILURES):
+        return False
+    return f"writing to file: {filename}".lower() in lowered
+
+
 def _parse_sd_progress(response: str) -> tuple[int, int] | None:
     """Parse Marlin's M27 `SD printing byte <position>/<size>` response."""
     match = _SD_PROGRESS_RE.search(response)
@@ -1055,7 +1087,7 @@ class CNCController:
                     raise BFTProtocolError(f"Required Marlin firmware upload capabilities are missing: {detail}")
 
                 response = self._exchange_locked("M21", 10.0)
-                if not _sd_response_ok(response):
+                if not _sd_mount_ok(response):
                     raise BFTProtocolError(f"Could not mount the onboard SD card: {response or 'No response'}")
 
                 response = self._exchange_locked("M28 B1", 10.0)
@@ -2401,13 +2433,15 @@ class CNCController:
                     return False, 0, f"Could not reset Marlin's serial line counter: {response or 'No response'}"
 
                 response = exchange("M21")
-                if not _sd_response_ok(response):
+                if not _sd_mount_ok(response):
                     return False, 0, f"SD card initialization failed: {response or 'No response'}"
 
-                response = exchange(f"M28 {_SD_FILENAME}")
-                if not _sd_response_ok(response):
-                    return False, 0, f"Could not open SD file for writing: {response or 'No response'}"
+                # M28 may already have put Marlin in write mode even if the
+                # confirmation is malformed, so always send M29 on failure.
                 write_open = True
+                response = exchange(f"M28 {_SD_FILENAME}")
+                if not _sd_write_open_ok(response, _SD_FILENAME):
+                    return False, 0, f"Could not open SD file for writing: {response or 'No response'}"
 
                 for index, command in enumerate(commands, start=1):
                     if self.stop_requested:
