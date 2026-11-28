@@ -2359,7 +2359,13 @@ async def _toggle_toolpath_impl(button):
                      z_cut_height=z_cut_height['value'],
                      cut_settings=cut_settings.copy(),
                      notch_count=sum(len(v) for v in notches.values()) if notches else 0)
-        ui.notify(f'Toolpath generated: {total_segments} segments and {total_corners} corners.', type='positive')
+        # Describe the cut moves actually sent to Marlin, not the preview chords.
+        line_moves = sum(1 for line in current_gcode if line.startswith('G1 '))
+        arc_moves = sum(1 for line in current_gcode if line.startswith(('G2 ', 'G3 ')))
+        move_summary = f'{line_moves} line moves'
+        if arc_moves:
+            move_summary += f', {arc_moves} circle{"s" if arc_moves != 1 else ""}'
+        ui.notify(f'Toolpath generated: {move_summary} and {total_corners} corners.', type='positive')
 
 
 async def toggle_toolpath(button):

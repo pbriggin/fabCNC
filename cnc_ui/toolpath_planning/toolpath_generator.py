@@ -446,6 +446,37 @@ class ToolpathGenerator:
         self.current_a = end_a
         return lines
 
+    # Must match Marlin's Configuration_adv.h so the preview shows the real moves.
+    MARLIN_MIN_ARC_SEGMENT_MM = 0.1
+    MARLIN_MAX_ARC_SEGMENT_MM = 1.0
+    MARLIN_MIN_CIRCLE_SEGMENTS = 72
+
+    def _arc_preview_points(
+        self,
+        start: Tuple[float, float],
+        cx: float,
+        cy: float,
+        radius: float,
+        counterclockwise: bool,
+    ) -> List[Tuple[float, float]]:
+        """Points along a full circle, split the way Marlin splits a G2/G3."""
+        # Same rule as Marlin's plan_arc() without ARC_SEGMENTS_PER_SEC.
+        circumference = 2 * math.pi * radius
+        count = max(
+            self.MARLIN_MIN_CIRCLE_SEGMENTS,
+            math.floor(circumference / self.MARLIN_MAX_ARC_SEGMENT_MM),
+        )
+        if circumference / count < self.MARLIN_MIN_ARC_SEGMENT_MM:
+            count = max(1, math.floor(circumference / self.MARLIN_MIN_ARC_SEGMENT_MM))
+        start_angle = math.atan2(start[1] - cy, start[0] - cx)
+        step = (2 * math.pi / count) * (1 if counterclockwise else -1)
+        pts = [
+            (cx + radius * math.cos(start_angle + k * step),
+             cy + radius * math.sin(start_angle + k * step))
+            for k in range(count)
+        ]
+        return [tuple(start)] + pts[1:] + [tuple(start)]
+
     def _calculate_curve_radius(self, p1: Tuple[float, float], p2: Tuple[float, float], p3: Tuple[float, float]) -> float:
         """
         Calculate the radius of curvature at point p2 using the circumradius formula.
@@ -768,7 +799,13 @@ class ToolpathGenerator:
             self.current_a = 0.0
             
             optimized_points = points
-            
+
+            # Shapes cut as one G2/G3 are previewed as the chords Marlin
+            # actually plans, not as every point from the DXF.
+            circle = self._fit_full_circle(points) if self.use_arcs else None
+            if circle is not None:
+                optimized_points = self._arc_preview_points(points[0], *circle)
+
             # Get reduced corners (merges adjacent corners)
             reduced_corners = self._reduce_adjacent_corners(optimized_points)
             

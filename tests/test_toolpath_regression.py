@@ -163,6 +163,18 @@ class ToolpathRegressionTests(unittest.TestCase):
         self.assertEqual(len(pairs), 28)
         self.assertLess(time.perf_counter() - started, 2.0)
 
+    def test_circle_preview_shows_marlin_arc_chords(self):
+        with tempfile.TemporaryDirectory() as output_dir:
+            generator = self.make_generator(output_dir)
+            viz = generator.generate_visualization_data(
+                {"hole": self.circle_points(0, 0, 32.737, 1800)}
+            )
+        segments = viz["shapes"]["hole"]["segments"]
+        # 2*pi*32.737 = 205.7 mm -> floor at 1 mm per chord, like Marlin.
+        self.assertEqual(len(segments), 205)
+        self.assertAlmostEqual(segments[-1]["angle"] - segments[0]["angle"], 360 - 360 / 205, delta=0.05)
+        self.assertEqual((segments[0]["x1"], segments[0]["y1"]), (segments[-1]["x2"], segments[-1]["y2"]))
+
 
 if __name__ == "__main__":
     unittest.main()
