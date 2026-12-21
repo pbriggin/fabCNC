@@ -24,20 +24,31 @@ A web-based controller for a 4-axis fabric CNC cutting machine, built with Pytho
 
 ## Installation
 
-1. Clone this repository:
+### New Raspberry Pi
+
+1. Flash **Raspberry Pi OS (64-bit, Bookworm or newer)** with Raspberry Pi Imager. Enable SSH and set a username/password in the Imager settings.
+2. Boot the Pi, SSH in as that user (not root), and run:
 ```bash
-git clone <repo-url>
-cd fabCNC
+sudo apt-get install -y git && git clone https://github.com/pbriggin/fabCNC.git ~/fabCNC && ~/fabCNC/setup.sh
+```
+3. **Write down the factory recovery code** shown at the end and put it on the machine's label. It is shown once and is not saved in any log.
+4. Let it reboot when asked, then confirm everything is green:
+```bash
+~/fabCNC/setup.sh --check
+```
+5. Open `http://fabcnc.local:8080` (password `2026`) and complete [docs/HARDWARE_VALIDATION.md](docs/HARDWARE_VALIDATION.md) before cutting.
+
+`setup.sh` does everything else: system packages, Python environment, shape nesting, GPIO UART for the SKR Pro (removes the serial console, enables `/dev/ttyAMA0` in `config.txt`, adds the `dialout` group), the `fabcnc` hostname (only if the Pi still has the stock `raspberrypi` name; use `--hostname NAME` otherwise), WiFi provisioning, and the systemd services. It is safe to re-run at any time to repair an install: each step checks what is already in place, boot files are backed up as `*.fabcnc-bak` before their first edit, and a full log is written to `setup.log`. Run `./setup.sh --help` for options.
+
+> **Note:** `packaide` (shape nesting) is a C++ library built from source and can take 10+ minutes on a Pi. If the build fails, setup still finishes and the app works; only nesting is unavailable. Retry with `./setup.sh --rebuild-nesting`.
+
+### Development machine (macOS/Linux)
+
+```bash
+git clone https://github.com/pbriggin/fabCNC.git && cd fabCNC && ./setup.sh
 ```
 
-2. Run the setup script:
-```bash
-./setup.sh
-```
-
-This creates a `.venv` virtual environment, installs all dependencies, and verifies the install. Run it once after cloning.
-
-> **Note:** `packaide` (shape nesting) is a C++ library built from source. The setup script handles this automatically, but requires `cmake`, `boost`, and `cgal` — installed via Homebrew on macOS or `apt` on Linux. If the build fails, the app still works; only the nesting feature will be unavailable.
+On macOS this creates `.venv`, installs dependencies, and builds `packaide` with Homebrew (`cmake`, `boost`, `cgal`); no system services are installed.
 
 ## Running the Application
 
