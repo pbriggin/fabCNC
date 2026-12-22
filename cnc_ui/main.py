@@ -437,7 +437,7 @@ jog_params = _ClientDict('jog_params', {
 z_cut_height = _ClientDict('z_cut_height', {'value': -35.0})
 
 # Cut settings state — persisted with canvas saves
-PRESSURE_MAP = {'Trace': -13.65, 'Light': -26.15, 'Medium': -28.65, 'Hard': -31.15, 'Very Hard': -33.65}
+PRESSURE_MAP = {'Trace': -18.65, 'Light': -31.15, 'Medium': -33.65, 'Hard': -36.15, 'Very Hard': -38.65}
 SPEED_MAP    = {'Slow': (5000.0, 8000.0), 'Medium': (9000.0, 12000.0), 'Fast': (12000.0, 15000.0)}
 cut_settings = _ClientDict('cut_settings', {'pressure': 'Medium', 'speed': 'Medium'})
 def _mark_canvas_dirty() -> None:
