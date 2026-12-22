@@ -439,7 +439,7 @@ z_cut_height = _ClientDict('z_cut_height', {'value': -35.0})
 # Cut settings state — persisted with canvas saves
 # Must not go below the firmware's Z_MIN_POS (-50). Marlin silently clamps anything
 # lower; older firmware stops at -42 or -40.
-PRESSURE_MAP = {'Trace': -30.0, 'Light': -42.5, 'Medium': -45.0, 'Hard': -47.5, 'Very Hard': -50.0}
+PRESSURE_MAP = {'Trace': -21.15, 'Light': -42.5, 'Medium': -45.0, 'Hard': -47.5, 'Very Hard': -50.0}
 SPEED_MAP    = {'Slow': (5000.0, 8000.0), 'Medium': (9000.0, 12000.0), 'Fast': (12000.0, 15000.0)}
 cut_settings = _ClientDict('cut_settings', {'pressure': 'Medium', 'speed': 'Medium'})
 def _mark_canvas_dirty() -> None:
